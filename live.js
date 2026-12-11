@@ -23,6 +23,7 @@
       if (open.has(r.name)) h += `<tr><td></td><td colspan="5">${detail(r)}</td></tr>`;
     }
     h += '</table></div><p class="mut">Tap a name to see their players. Left = players still to play. ✓ played · ▶ playing · · yet to play · ✗ didn\'t play.</p></div>';
+    h += moves(d.table);
     h += '<div class="card"><h2>Matches</h2><table>' + d.fixtures.map((f) =>
       `<tr><td class="n">${esc(f.h)}</td><td style="text-align:center">${f.started ? `<b>${f.hs ?? 0} – ${f.as ?? 0}</b>` : `<span class="mut">${f.kickoff ? esc(ist(f.kickoff)) : "TBC"}</span>`}</td>` +
       `<td>${esc(f.a)}</td><td class="mut">${f.done ? "FT" : f.started ? esc(f.minutes) + "'" : ""}</td></tr>`).join("") + "</table></div>";
@@ -32,6 +33,20 @@
       open.has(n) ? open.delete(n) : open.add(n);
       render(d);
     }));
+  }
+
+  /* Deadline day: everyone's moves for this GW (transfers, chip, captain, hit) in one place. */
+  function moves(table) {
+    const rows = table.filter((r) => !r.error).map((r) => {
+      const mv = r.moves;
+      const tr = mv == null ? '<span class="mut">last week\'s team not saved</span>'
+        : !mv.n ? '<span class="mut">no transfers</span>'
+        : mv.pairs.map((x) => `${esc(x.out)} → <b>${esc(x.in)}</b>`).join("<br>");
+      return `<tr><td><b>${esc(r.name)}</b>${r.chip ? `<div class="sub"><span class="pill">${esc(CHIP[r.chip] || r.chip)}</span></div>` : ""}</td>` +
+        `<td class="sub">${tr}${r.hit ? `<div class="warn">−${r.hit} hit</div>` : ""}</td><td>${esc(r.captain || "–")}</td></tr>`;
+    }).join("");
+    return `<div class="card"><h2>This week's moves</h2><div class="scroll"><table><tr><th>Manager</th><th>Out → in</th><th>Captain</th></tr>${rows}</table></div>` +
+      '<p class="mut">Compared with each squad last gameweek, so it shows up as soon as the deadline passes. Players are paired by position; with two moves in the same position the pairing may differ from the swap they made. On a Free Hit it shows the temporary team.</p></div>';
   }
 
   function detail(r) {
