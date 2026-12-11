@@ -29,7 +29,7 @@
     "starting starts minutes nailed rotation home away double blank dgw bgw bank ft fts then there them they he his him " +
     "she her need want would could maybe really still just going gonna wanna buying selling sold bought holding hold " +
     "gameweek gameweeks games game matches match transfers bring get got have has had been being was were did done " +
-    "more most less least much many very too so not no yes yeah ok okay please thanks thank lol bro mate guys " +
+    "more most less least much many very too so not no yes yeah ok okay please thanks thank lol bro mate guys rate rating rated " +
     "replacement replacements upgrade downgrade alternative alternatives recommend suggest enabler enablers rid instead " +
     "versus armband defenders midfielders forwards strikers keepers goalies midfield defence defense fullback fullbacks " +
     "backs full cb cbs fwds mids defs gks goalkeepers forwards chance odds xp xpts expected score scores fpl fantasy " +
@@ -372,6 +372,15 @@
     return h + `<p class="mut">Gain = extra expected points over the next 4 GWs from playing the chip that week, worked out on your own team. The Chips card on this page has the reasons.</p>`;
   }
 
+  function rating(ctx) {
+    const r = ctx.me.team_rating;
+    if (!r || r.pct_current == null) return "<p>No rating this week (it's only worked out on full plan runs, not the final lineup check).</p>";
+    let h = `<p>Your team is at <b>${r.pct_current.toFixed(0)}%</b> of the best team your money could buy, over GW${r.gws[0]}–${r.gws[1]} ` +
+      `(${pts(r.current)} vs ${pts(r.best)} expected pts).` + (r.pct_with_plan > r.pct_current ? ` With this week's plan: ${r.pct_with_plan.toFixed(0)}%.` : "") + "</p>";
+    if (r.best_not_owned.length) h += `<p class="mut">The best team would have ${r.best_not_owned.map(esc).join(", ")}; you have ${r.owned_not_in_best.map(esc).join(", ")} instead.</p>`;
+    return h;
+  }
+
   function captainPick(ctx) {
     const plan = ctx.me.plan || {};
     const xi = ctx.me.xi.map((i) => ctx.byId.get(i)).filter(Boolean).sort((a, b) => (b.xp[0] ?? -1) - (a.xp[0] ?? -1));
@@ -393,6 +402,7 @@
     const tl = " " + String(raw).toLowerCase().replace(/£/g, " £") + " ";
     if (!ctx.me.ok) return { kind: "error", html: `<p>The model couldn't build a plan for this team this time, so the bot is off until the next update.</p>` };
     if (/^\s*(help|\?|hi|hello|hey|what can you do)\s*$/.test(t)) return { kind: "help", html: help(ctx) };
+    if (/\b(rate|rating|rated)\b/.test(t) && !/\bcapt/.test(t)) return { kind: "rating", html: rating(ctx) };
     const chips = CHIP_WORDS.filter(([re]) => re.test(t)).map(([, c]) => c);
     if (chips.length || /\bchips?\b/.test(t)) return { kind: "chips", html: chipWeeks(ctx, chips) };
     const found = findPlayers(ctx, raw.replace(/→|->|=>|>/g, " to "));
@@ -419,6 +429,7 @@
     if (found.length >= 2) return { kind: "compare", html: compare(ctx, found.slice(0, 5), horizon(ctx, t, ctx.H), false) };
     if (found.length === 1) return { kind: "player", html: playerCard(ctx, found[0], horizon(ctx, t, ctx.H)) };
     if (pos) return { kind: "best", html: bestOptions(ctx, tl, pos, null, horizon(ctx, t, ctx.H)) };
+    if (/\b(rate|rating|rated|how good)\b/.test(t)) return { kind: "rating", html: rating(ctx) };
     if (/\b(my )?(team|squad|plan|bank|money|free transfers?|ft|fts)\b/.test(t)) return { kind: "team", html: myTeam(ctx) };
     return { kind: "unknown", html: help(ctx, true) };
   }
