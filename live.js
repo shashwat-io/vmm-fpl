@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   const CHIP = { wildcard: "Wildcard", freehit: "Free Hit", bboost: "Bench Boost", "3xc": "Triple Captain" };
-  const STATE = { done: "✓", playing: "▶", to_play: "·", out: "✗" };
+  const STATE = { done: "✓", playing: "▶", to_play: "·", out: "✗", unknown: "?" };
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const ist = (u) => new Date(u).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
   const open = new Set();
@@ -18,7 +18,7 @@
     for (const r of d.table) {
       if (r.error) { h += `<tr><td></td><td>${esc(r.name)}</td><td colspan="4" class="mut">${esc(r.error)}</td></tr>`; continue; }
       h += `<tr class="row-click" data-n="${esc(r.name)}"><td>${r.rank}</td><td><b>${esc(r.name)}</b>${r.chip ? ` <span class="pill">${esc(CHIP[r.chip] || r.chip)}</span>` : ""}</td>` +
-        `<td class="n"><b>${r.gw_points}</b>${r.hit ? `<div class="sub warn">−${r.hit} hit</div>` : ""}</td><td class="n">${r.total}</td>` +
+        `<td class="n"><b>${r.gw_points}</b>${r.hit ? `<div class="sub warn">−${r.hit} hit</div>` : ""}</td><td class="n">${r.total == null ? "–" : r.total}</td>` +
         `<td>${esc(r.captain || "–")}</td><td class="n">${r.left_to_play}</td></tr>`;
       if (open.has(r.name)) h += `<tr><td></td><td colspan="5">${detail(r)}</td></tr>`;
     }
@@ -37,7 +37,7 @@
   function detail(r) {
     const rows = r.players.map((p) => `<tr class="${p.mult ? "" : "mut"}"><td>${esc(p.pos)}</td><td>${esc(p.name)}${p.captain ? ' <span class="tag">C</span>' : ""}` +
       `${p.sub_in ? ' <span class="good sub">sub in</span>' : ""}${p.sub_out ? ' <span class="warn sub">subbed off</span>' : ""}</td>` +
-      `<td>${STATE[p.state] || ""}</td><td class="n">${p.points}${p.mult > 1 ? " ×" + p.mult : ""}</td></tr>`).join("");
+      `<td>${STATE[p.state] || ""}</td><td class="n">${p.points == null ? "–" : p.points}${p.mult > 1 ? " ×" + p.mult : ""}</td></tr>`).join("");
     return `<table class="sub">${rows}</table>` +
       (r.differentials.length ? `<p class="sub"><b>Only they have:</b> ${r.differentials.map(esc).join(", ")}</p>` : "") +
       (r.threats.length ? `<p class="sub"><b>Threats</b> (most of the league has, they don't): ${r.threats.map(esc).join(", ")}</p>` : "");
