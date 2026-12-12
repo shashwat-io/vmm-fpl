@@ -12,6 +12,7 @@
   const DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
   const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
   const col = (k) => (dark ? DARK : LIGHT)[k % 8];
+  const dash = (k) => (k >= 8 ? ' stroke-dasharray="6 4"' : ""); // series 9+ reuse a hue, told apart by a dashed line
   const n = d.series.length, G = d.gws.length;
   const W = Math.max(600, G * 34 + 170), H = 40 + n * 34, L = 34, R = 120, T = 16, B = 26;
   const x = (i) => L + (G === 1 ? 0 : (i * (W - L - R)) / (G - 1));
@@ -27,7 +28,7 @@
       path += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(p).toFixed(1)}`;
       pen = true;
     });
-    s += `<path d="${path}" fill="none" stroke="${col(k)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" data-k="${k}"/>`;
+    s += `<path d="${path}" fill="none" stroke="${col(k)}" stroke-width="2"${dash(k)} stroke-linejoin="round" stroke-linecap="round" data-k="${k}"/>`;
     const li = sr.pos.length - 1 - [...sr.pos].reverse().findIndex((p) => p != null);
     if (li < sr.pos.length) ends.push({ k, p: sr.pos[li], i: li });
   });
@@ -44,7 +45,7 @@
   box.style.position = "relative";
   box.innerHTML = s + '<div id="rtip" class="card" style="position:absolute;display:none;pointer-events:none;margin:0;padding:8px 10px;font-size:13px;min-width:150px;box-shadow:0 2px 8px rgba(0,0,0,.15)"></div>' +
     '<div class="sub" style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px">' +
-    d.series.map((sr, k) => `<span><span style="display:inline-block;width:14px;height:3px;border-radius:2px;background:${col(k)};vertical-align:middle;margin-right:5px"></span>${esc(sr.name)}</span>`).join("") + "</div>";
+    d.series.map((sr, k) => `<span><svg width="18" height="4" style="vertical-align:middle;margin-right:5px"><line x1="1" x2="17" y1="2" y2="2" stroke="${col(k)}" stroke-width="3" stroke-linecap="round"${dash(k) ? ' stroke-dasharray="5 3"' : ""}/></svg>${esc(sr.name)}</span>`).join("") + "</div>";
   const svg = box.querySelector("svg"), tip = box.querySelector("#rtip"), rx = box.querySelector("#rx"), dots = box.querySelector("#rdots");
   function show(ev) {
     const pt = svg.getBoundingClientRect();
