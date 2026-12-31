@@ -43,17 +43,9 @@
       (r.threats.length ? `<p class="sub"><b>Threats</b> (most of the league has, they don't): ${r.threats.map(esc).join(", ")}</p>` : "");
   }
 
-  // Two copies of the same file: this site's, and the repo's own (up to 5 min cached, but there as soon as an update
-  // is pushed, even when GitHub Pages is slow to deploy). Each is shown as it arrives; an older copy never replaces a newer one.
-  const SOURCES = ["data/live.json?t=", "https://raw.githubusercontent.com/shashwat-io/vmm-fpl/main/data/live.json?t="];
-  let shown = null;
   function load() {
-    Promise.all(SOURCES.map((u) => fetch(u + Date.now()).then((r) => (r.ok ? r.json() : null)).then((d) => {
-      const at = (d && d.built_utc) || "";
-      if (d && (shown === null || at > shown)) { shown = at; render(d); }
-    }).catch(() => {}))).then(() => {
-      if (shown === null) document.getElementById("live").innerHTML = '<p class="bad">Couldn\'t load the live table. Refresh to try again.</p>';
-    });
+    fetch("data/live.json?t=" + Date.now()).then((r) => (r.ok ? r.json() : null)).then(render)
+      .catch(() => { document.getElementById("live").innerHTML = '<p class="bad">Couldn\'t load the live table. Refresh to try again.</p>'; });
   }
   load();
   setInterval(load, 120000);
