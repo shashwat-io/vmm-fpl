@@ -1,7 +1,8 @@
 /* VMM FPL bot: a small rule-based helper that runs entirely in the browser.
- * No AI, no server, nothing sent anywhere. It reads two files published with the site:
+ * No AI, no server, nothing sent anywhere. It reads three files published with the site:
  *   data/players.json   every player's public FPL facts + the model's expected points (xP) per upcoming GW
  *   data/<friend>.json  that friend's squad, sale prices, bank, free transfers, chips and this week's plan
+ *   data/stats.json     season stats so far, one row per team and per player per GW (fplpipe/site_stats.py)
  * Money is in tenths of £1m (as FPL stores it). A null xP means "unknown", never zero.
  * Copied verbatim into the built site as bot.js by fplpipe/site.py.
  */
@@ -34,7 +35,12 @@
     "versus armband defenders midfielders forwards strikers keepers goalies midfield defence defense fullback fullbacks " +
     "backs full cb cbs fwds mids defs gks goalkeepers forwards chance odds xp xpts expected score scores fpl fantasy " +
     "premier league differential differentials punt template owned ownership ahead look looks there's what's who's " +
-    "it's i'm should've like go going than our out in where hit hits minus cost costs wildcarding bboost").split(" "));
+    "it's i'm should've like go going than our out in where hit hits minus cost costs wildcarding bboost " +
+    "xg xa xgi xga xgc goal goals assist assists expected conceded conceding concede clean sheet sheets save saves bonus " +
+    "yellow yellows red reds card cards stat stats statistics last past previous recent season total defcon defcons defensive " +
+    "contribution contributions attack attacks attacking defending per tell show number numbers record table rank ranked " +
+    "ranking top bottom worst highest lowest fewest average since league team teams club clubs scorer scorers involvement " +
+    "involvements scored scoring lately recently return returns leaders leader strongest weakest leakiest whats hows each every far their").split(" "));
 
   // ------------------------------------------------------------------ helpers
   function esc(s) {
@@ -73,7 +79,7 @@
   }
 
   // ------------------------------------------------------------------ context
-  function makeCtx(P, me) {
+  function makeCtx(P, me, S) {
     const byId = new Map(P.players.map((p) => [p.id, p]));
     const squad = new Map((me.squad || []).map((s) => [s.element, s.sell]));
     // name index: key -> [{p, rank}] ; rank 0 = display name, 1 = full name, 2 = surname / name part, 3 = first name
@@ -96,7 +102,7 @@
       add(parts[0], p, 3);
     }
     const single = [...idx.keys()].filter((k) => !k.includes(" ") && k.length >= 4);
-    return { P, me, byId, squad, idx, single, gws: P.gws, H: P.gws.length };
+    return { P, me, S: S || null, byId, squad, idx, single, gws: P.gws, H: P.gws.length };
   }
 
   function pickBest(ctx, cands) {
@@ -389,6 +395,288 @@
       `<p class="mut">Thinking of someone else? Ask “${esc(xi[0] ? xi[0].name : "Salah")} or ${esc(xi[1] ? xi[1].name : "Haaland")} captain”.</p>`;
   }
 
+  // ------------------------------------------------------------------ season stats (data/stats.json)
+  // k: column(s) to add up; low: fewer is better; d: decimals
+  const TEAM_STATS = {
+    xga: { name: "xGA (expected goals conceded)", short: "xGA", k: ["xga"], low: true, d: 1 },
+    ga: { name: "goals conceded", short: "Conceded", k: ["ga"], low: true, d: 0 },
+    xg: { name: "xG (expected goals)", short: "xG", k: ["xg"], d: 1 },
+    g: { name: "goals scored", short: "Goals", k: ["gf"], d: 0 },
+    cs: { name: "clean sheets", short: "Clean sheets", k: ["cs"], d: 0 },
+  };
+  const PLAYER_STATS = {
+    xg: { name: "xG (expected goals)", short: "xG", k: ["xg"], d: 1 },
+    xa: { name: "xA (expected assists)", short: "xA", k: ["xa"], d: 1 },
+    xgi: { name: "xG + xA", short: "xG+xA", k: ["xg", "xa"], d: 1 },
+    xga: { name: "xGC (expected goals conceded while on the pitch)", short: "xGC", k: ["xgc"], low: true, d: 1 },
+    ga: { name: "goals conceded while on the pitch", short: "Conceded", k: ["gc"], low: true, d: 0 },
+    g: { name: "goals", short: "Goals", k: ["g"], d: 0 },
+    a: { name: "assists", short: "Assists", k: ["a"], d: 0 },
+    gi: { name: "goals + assists", short: "G+A", k: ["g", "a"], d: 0 },
+    cs: { name: "clean sheets", short: "Clean sheets", k: ["cs"], d: 0 },
+    sv: { name: "saves", short: "Saves", k: ["sv"], d: 0 },
+    bonus: { name: "bonus points", short: "Bonus", k: ["bonus"], d: 0 },
+    dcp: { name: "points from defensive contributions", short: "Defcon pts", k: ["dcp"], d: 0 },
+    yc: { name: "yellow cards", short: "Yellows", k: ["yc"], d: 0 },
+    rc: { name: "red cards", short: "Reds", k: ["rc"], d: 0 },
+    min: { name: "minutes", short: "Mins", k: ["min"], d: 0 },
+    pts: { name: "FPL points", short: "Points", k: ["pts"], d: 0 },
+  };
+  // First match wins, so the longer phrases come first.
+  const STAT_WORDS = [
+    [/\b(xgi|xg xa|expected goal involvements?|expected (goals and assists|returns))\b/, "xgi"],
+    [/\b(xga|xgc|expected goals? (against|conceded)|expected (to )?concede)\b/, "xga"],
+    [/\b(xa|expected (goals? )?assist(s|ed)?)\b/, "xa"],
+    [/\b(xg|expected goals?|expected to score)\b/, "xg"],
+    [/\b(clean ?sheets?)\b/, "cs"],
+    [/\b(goals? (against|conceded)|conced(e|ed|es|ing))\b/, "ga"],
+    [/\b(goals? (and )?assists?|g a|goal involvements?|returns?)\b/, "gi"],
+    [/\b(def ?cons?|defensive contributions?)\b/, "dcp"],
+    [/\b(goals?|scorers?|scored)\b/, "g"], [/\bassist(s|ed)?\b/, "a"], [/\bsaves\b/, "sv"], [/\bbonus\b/, "bonus"],
+    [/\b(yellows?|yellow cards?|booked|bookings?)\b/, "yc"], [/\b(reds?|red cards?)\b/, "rc"],
+    [/\b(minutes|mins)\b/, "min"],
+  ];
+  const NOT_STORED = /\b(shots?|xgot|possession|key pass(es)?|pass(es|ing)?|tackles?|touch(es)?|big chances?|ppda|corners?|headers?|dribbles?|crosses)\b/;
+  const TEAM_ALIAS = {
+    ARS: ["arsenal", "gunners"], AVL: ["aston villa", "villa"], BHA: ["brighton", "brighton and hove albion"], BOU: ["bournemouth"],
+    BRE: ["brentford"], BUR: ["burnley"], CHE: ["chelsea"], COV: ["coventry", "coventry city"], CRY: ["crystal palace", "palace"],
+    EVE: ["everton"], FUL: ["fulham"], HUL: ["hull", "hull city"], IPS: ["ipswich", "ipswich town"], LEE: ["leeds", "leeds united"],
+    LIV: ["liverpool"], MCI: ["man city", "manchester city", "mancity"],
+    MUN: ["man utd", "man united", "manchester united", "manchester utd", "man u"], NEW: ["newcastle", "newcastle united"],
+    NFO: ["nottingham forest", "nottm forest", "nott m forest", "forest"], SUN: ["sunderland"],
+    TOT: ["tottenham", "tottenham hotspur", "spurs"], WHU: ["west ham", "west ham united"], WOL: ["wolves", "wolverhampton"],
+  };
+
+  // Team mentions in order + the text with them taken out. Three-letter codes only count in capitals ("NEW", not "new").
+  function findTeams(ctx, raw) {
+    const names = [];
+    for (const [code, full] of Object.entries(ctx.S.names)) {
+      for (const a of new Set([norm(full), ...(TEAM_ALIAS[code] || [])])) names.push([a, code]);
+    }
+    names.sort((a, b) => b[0].length - a[0].length);
+    const text = String(raw).replace(/\b[A-Z]{3}\b/g, (w) => (ctx.S.names[w] ? " " + norm(ctx.S.names[w]) + " " : w));
+    let rest = " " + norm(text.replace(/['’]s\b/g, "")) + " ";
+    const hits = [];
+    const take = (word, code) => {
+      const at = rest.indexOf(" " + word + " ");
+      if (at < 0) return false;
+      if (!hits.some((h) => h.code === code)) hits.push({ code, at });
+      rest = rest.slice(0, at) + " " + "_".repeat(word.length) + " " + rest.slice(at + word.length + 2);
+      return true;
+    };
+    for (const [a, code] of names) while (take(a, code));
+    for (const w of rest.split(" ")) { // small typos in a long one-word name ("newcaslte"), unless it's a player's name
+      if (w.length < 6 || STOP.has(w) || w[0] === "_" || ctx.idx.has(w)) continue;
+      const near = names.filter(([a]) => !a.includes(" ") && a.length >= 6).map(([a, c]) => [lev(w, a, 2), c]).sort((x, y) => x[0] - y[0])[0];
+      if (near && near[0] <= 2) take(w, near[1]);
+    }
+    return { teams: hits.sort((a, b) => a.at - b.at).map((h) => h.code), rest: rest.replace(/_+/g, " ") };
+  }
+
+  const colsOf = (names) => Object.fromEntries(names.map((c, i) => [c, i]));
+  function teamRows(ctx, code) {
+    const c = colsOf(ctx.S.team_cols);
+    return (ctx.S.teams[code] || []).map((r) => Object.fromEntries(Object.keys(c).map((k) => [k, r[c[k]]])));
+  }
+  function playerRows(ctx, id) {
+    const c = colsOf(ctx.S.player_cols);
+    return (ctx.S.players[String(id)] || []).map((r) => Object.fromEntries(Object.keys(c).map((k) => [k, r[c[k]]])));
+  }
+  // Which matches a question is about: "last 6", "since gw 10", "gw 12", "at home". Default: the whole season.
+  function period(ctx, t) {
+    const out = { label: "this season", from: 1, to: ctx.S.last_gw, home: null };
+    let m = t.match(/\b(?:last|past|previous|recent) (\d{1,2})\b/);
+    const since = t.match(/\bsince (?:gw|gameweek|week) ?(\d{1,2})\b/);
+    const range = t.match(/\b(?:gw|gameweek|gws|gameweeks) ?(\d{1,2})(?: ?(?:to|and) ?(?:gw|gameweek)? ?(\d{1,2}))?\b/);
+    if (m && +m[1] > 0) { out.from = Math.max(1, out.to - +m[1] + 1); out.label = out.from === out.to ? `in GW${out.to}` : `over the last ${out.to - out.from + 1} GWs`; }
+    else if (since) { out.from = +since[1]; out.label = `since GW${out.from}`; }
+    else if (range) {
+      out.from = +range[1]; out.to = range[2] ? +range[2] : out.from;
+      if (out.to < out.from) [out.from, out.to] = [out.to, out.from];
+      out.label = out.from === out.to ? `in GW${out.from}` : `over GW${out.from}–${out.to}`;
+    } else if (/\blast (gw|gameweek|week|match|game)\b/.test(t)) { out.from = out.to; out.label = `in GW${out.to}`; }
+    else if (/\b(form|recent|recently|lately)\b/.test(t)) { out.from = Math.max(1, out.to - 5); out.label = `over the last ${out.to - out.from + 1} GWs`; }
+    if (/\b(at home|home)\b/.test(t) && !/\baway\b/.test(t)) { out.home = 1; out.label += " at home"; }
+    else if (/\baway\b/.test(t) && !/\bhome\b/.test(t)) { out.home = 0; out.label += " away from home"; }
+    return out;
+  }
+  const inPeriod = (rows, w) => rows.filter((r) => r.gw >= w.from && r.gw <= w.to && (w.home == null || r.home === w.home));
+  // Sum of a stat; null if any row is missing it (unknown is never zero).
+  function addUp(rows, keys) {
+    let s = 0;
+    for (const r of rows) for (const k of keys) { if (r[k] == null) return null; s += r[k]; }
+    return s;
+  }
+  const num = (v, d) => (v == null ? "–" : (Math.round((v + 1e-9) * 10 ** d) / 10 ** d).toFixed(d));
+  const ord = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th");
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : w === "match" ? "es" : "s"}`;
+  function grid(head, rows) {
+    return `<div class="scroll"><table><tr>${head.map((h, i) => `<th${i ? ' class="n"' : ""}>${h}</th>`).join("")}</tr>` +
+      rows.map((r) => `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ""}>${c}</td>`).join("")}</tr>`).join("") + "</table></div>";
+  }
+  const source = (ctx) => `<p class="mut">FPL's own stats, finished matches up to GW${ctx.S.last_gw}.</p>`;
+
+  function teamTotals(ctx, w) {
+    return Object.keys(ctx.S.teams).map((code) => {
+      const rows = inPeriod(teamRows(ctx, code), w);
+      const o = { code, n: rows.reduce((a, r) => a + r.n, 0) };
+      for (const k of Object.keys(TEAM_STATS)) o[k] = addUp(rows, TEAM_STATS[k].k);
+      return o;
+    }).filter((o) => o.n);
+  }
+  // Order by per-match value, so a team with a game in hand isn't flattered.
+  function orderTeams(list, stat, lowFirst) {
+    return list.filter((o) => o[stat] != null).sort((a, b) => (lowFirst ? 1 : -1) * (a[stat] / a.n - b[stat] / b.n));
+  }
+
+  function teamStats(ctx, codes, stat, w) {
+    const all = teamTotals(ctx, w);
+    const got = codes.map((c) => all.find((o) => o.code === c)).filter(Boolean);
+    if (!got.length) return `<p>No finished matches for ${codes.map((c) => esc(ctx.S.names[c])).join(" or ")} ${w.label}.</p>`;
+    let h = "";
+    for (const o of got) {
+      const nm = `<b>${esc(ctx.S.names[o.code])}</b>`;
+      if (stat) {
+        const d = TEAM_STATS[stat], v = o[stat];
+        if (v == null) { h += `<p>${nm}: FPL's numbers are incomplete for that, so no total.</p>`; continue; }
+        const pos = orderTeams(all, stat, !!d.low).findIndex((x) => x.code === o.code) + 1;
+        h += `<p>${nm} ${d.name} ${w.label}: <b>${num(v, d.d)}</b> in ${plural(o.n, "match")} (${num(v / o.n, 2)} a match). ` +
+          `That's ${pos === 1 ? "the" : ord(pos)} best of ${all.length}.</p>`;
+        const other = { xga: ["ga", "conceded"], ga: ["xga", "xGA"], xg: ["g", "scored"], g: ["xg", "xG"] }[stat];
+        if (other && o[other[0]] != null) {
+          h += `<p class="mut">${stat === "xga" || stat === "xg" ? `They've actually ${other[1]} ${num(o[other[0]], 0)}.` : `Their ${other[1]} is ${num(o[other[0]], 1)}.`}</p>`;
+        }
+      } else {
+        h += `<p>${nm} ${w.label}, ${plural(o.n, "match")}: scored <b>${num(o.g, 0)}</b> from ${num(o.xg, 1)} xG, conceded <b>${num(o.ga, 0)}</b> ` +
+          `from ${num(o.xga, 1)} xGA, <b>${num(o.cs, 0)}</b> clean sheet${o.cs === 1 ? "" : "s"}.</p>`;
+      }
+    }
+    if (got.length > 1) {
+      h += grid(["Team", "P", "Goals", "xG", "Conceded", "xGA", "CS"],
+        got.map((o) => [`<b>${esc(ctx.S.names[o.code])}</b>`, o.n, num(o.g, 0), num(o.xg, 1), num(o.ga, 0), num(o.xga, 1), num(o.cs, 0)]));
+    } else {
+      const rows = inPeriod(teamRows(ctx, got[0].code), w).slice(-6).reverse();
+      h += grid(["Match", "Score", "xG", "xGA"], rows.map((r) => [
+        `GW${r.gw} ${esc(r.opp)}${r.home == null ? "" : r.home ? " (H)" : " (a)"}`, `${r.gf}–${r.ga}`, num(r.xg, 2), num(r.xga, 2)]));
+    }
+    return h + source(ctx);
+  }
+
+  function playerTotals(ctx, p, w) {
+    const rows = inPeriod(playerRows(ctx, p.id), w);
+    const o = { p, n: rows.length, mins: addUp(rows, ["min"]) };
+    for (const k of Object.keys(PLAYER_STATS)) o[k] = addUp(rows, PLAYER_STATS[k].k);
+    return o;
+  }
+  const per90 = (v, mins) => (v == null || !mins ? null : (v * 90) / mins);
+
+  function playerStats(ctx, found, stat, w) {
+    const os = found.map((f) => playerTotals(ctx, f.p, w));
+    let h = "";
+    for (const o of os) {
+      const nm = `<b>${esc(o.p.name)}</b> (${esc(o.p.team)})`;
+      if (!o.n) { h += `<p>${nm} hasn't played ${w.label}.</p>`; continue; }
+      if (stat) {
+        const d = PLAYER_STATS[stat], v = o[stat];
+        h += `<p>${nm} ${d.name} ${w.label}: <b>${num(v, d.d)}</b> in ${plural(o.n, "match")}, ${o.mins} minutes` +
+          (stat === "min" ? "" : ` (${num(per90(v, o.mins), 2)} per 90)`) + ".</p>";
+        const other = { xg: ["g", "goals"], xa: ["a", "assists"], xgi: ["gi", "goals + assists"], g: ["xg", "xG"], a: ["xa", "xA"], gi: ["xgi", "xG+xA"] }[stat];
+        if (other) h += `<p class="mut">Actual vs expected: ${esc(other[1])} ${num(o[other[0]], PLAYER_STATS[other[0]].d)}.</p>`;
+      } else {
+        h += `<p>${nm} ${w.label}: <b>${o.pts}</b> points, ${o.g} goal${o.g === 1 ? "" : "s"} and ${o.a} assist${o.a === 1 ? "" : "s"} from ` +
+          `${num(o.xg, 1)} xG and ${num(o.xa, 1)} xA, in ${o.mins} minutes.</p>`;
+      }
+    }
+    const back = os.length === 1 && os[0].p.pos !== "MID" && os[0].p.pos !== "FWD";
+    if (os.length > 1) {
+      const keys = ["pts", "min", "g", "a", "xg", "xa"];
+      if (stat && !keys.includes(stat)) keys.push(stat);
+      h += grid(["Player", ...keys.map((k) => PLAYER_STATS[k].short), "xG+xA /90"], os.filter((o) => o.n).map((o) => [
+        `<b>${esc(o.p.name)}</b>`, ...keys.map((k) => num(o[k], PLAYER_STATS[k].d)), num(per90(o.xgi, o.mins), 2)]));
+    } else if (os[0].n) {
+      const keys = back ? ["min", "pts", "cs", "ga", "dcp", "bonus"] : ["min", "pts", "g", "a", "xg", "xa"];
+      if (stat && !keys.includes(stat) && stat !== "xgi" && stat !== "gi") keys.push(stat);
+      const rows = inPeriod(playerRows(ctx, os[0].p.id), w).slice(-6).reverse();
+      h += grid(["GW", ...keys.map((k) => PLAYER_STATS[k].short)], rows.map((r) => [
+        `GW${r.gw}${r.home == null ? "" : r.home ? " (H)" : " (a)"}`, ...keys.map((k) => num(addUp([r], PLAYER_STATS[k].k), PLAYER_STATS[k].d ? 2 : 0))]));
+    }
+    return h + source(ctx) + ambiguity(found);
+  }
+
+  function teamRanking(ctx, stat, w, lowFirst) {
+    const d = TEAM_STATS[stat];
+    const list = orderTeams(teamTotals(ctx, w), stat, lowFirst);
+    if (!list.length) return `<p>No finished matches ${w.label}.</p>`;
+    return `<p>${lowFirst ? "Lowest" : "Highest"} ${d.name} ${w.label}: <b>${esc(ctx.S.names[list[0].code])}</b> with ${num(list[0][stat], d.d)}.</p>` +
+      grid(["Team", d.short, "P", "Per match"], list.slice(0, 10).map((o, i) => [
+        `${i + 1}. ${esc(ctx.S.names[o.code])}`, `<b>${num(o[stat], d.d)}</b>`, o.n, num(o[stat] / o.n, 2)])) + source(ctx);
+  }
+
+  function playerRanking(ctx, t, tl, stat, w, pos, team) {
+    const d = PLAYER_STATS[stat], rate = /\bper (90|ninety|game|match)\b/.test(t) && stat !== "min";
+    const max = pos || /£/.test(tl) ? parsePrice(tl) : null;
+    const need = rate ? 45 * (w.to - w.from + 1) : 1;
+    const list = ctx.P.players.filter((p) => (!pos || p.pos === pos) && (!team || p.team === team) && (max == null || p.price <= max))
+      .map((p) => playerTotals(ctx, p, w)).filter((o) => o.n && o[stat] != null && o.mins >= need && o[stat] > 0);
+    const val = (o) => (rate ? per90(o[stat], o.mins) : o[stat]);
+    list.sort((a, b) => val(b) - val(a) || a.mins - b.mins);
+    const who = (team ? esc(ctx.S.names[team]) + " " : "") + (pos ? POS_NAME[pos] + "s" : "players") + (max != null ? ` up to ${money(max)}` : "");
+    if (!list.length) return `<p>No ${who} with any ${d.name} ${w.label}.</p>`;
+    return `<p>Most ${d.name}${rate ? " per 90" : ""} ${w.label} among ${who}: <b>${esc(list[0].p.name)}</b> with ${num(val(list[0]), rate ? 2 : d.d)}.</p>` +
+      grid(["Player", d.short, ...(stat === "min" ? [] : ["Mins", "Per 90"])], list.slice(0, 10).map((o, i) => [
+        `${i + 1}. ${esc(o.p.name)}${ctx.squad.has(o.p.id) ? " ★" : ""}<div class="mut">${esc(o.p.team)} · ${money(o.p.price)}</div>`, `<b>${num(o[stat], d.d)}</b>`,
+        ...(stat === "min" ? [] : [o.mins, num(per90(o[stat], o.mins), 2)])])) +
+      `<p class="mut">★ in your team.${rate ? ` Only players with ${need}+ minutes.` : ""}</p>` + source(ctx);
+  }
+
+  // A question about what has happened so far. Returns null when it isn't one, so the xP tools answer it instead.
+  function statAnswer(ctx, raw) {
+    const clean = String(raw).replace(/£/g, " £");
+    const t0 = " " + norm(clean.replace(/\+/g, " ")) + " ", tl = " " + clean.toLowerCase() + " ";
+    if (/\b(xp|xpts|expected points|next|captain|captaincy|capt|armband)\b/.test(t0)) return null;
+    let stat = (STAT_WORDS.find(([re]) => re.test(t0)) || [])[1] || null;
+    const past = /\b(last|past|previous|recent|recently|lately|season|so far|since|form|stats?|statistics)\b/.test(t0);
+    const asksPoints = /\b(points|pts)\b/.test(t0) && (past || /\b(most|highest|scored|got|has|have)\b/.test(t0));
+    if (asksPoints && (!stat || stat === "g")) stat = "pts";
+    if (!stat && !past && !NOT_STORED.test(t0) && !ctx.S) return null;
+    const isStat = !!stat || past;
+    if (!ctx.S) return isStat ? { kind: "stats_off", html: "<p>The season stats didn't load. Refresh the page to try again.</p>" } : null;
+    const { teams, rest } = findTeams(ctx, clean);
+    const extreme = /\b(best|worst|strongest|weakest|leakiest|most|least|fewest|highest|lowest|top|bottom|rank|ranking|ranked|who|which|leaders?|scorers?)\b/.test(t0);
+    const side = /\b(defen[cs]e|attack)\b/.exec(t0);
+    const found = findPlayers(ctx, rest).slice(0, 5);
+    if (NOT_STORED.test(t0) && !stat && (teams.length || found.length || extreme || past))
+      return { kind: "stats_missing", html: "<p>I don't have that stat. I have goals, assists, xG, xA, xGA, clean sheets, goals conceded, saves, bonus, defcon points, cards, minutes and FPL points.</p>" };
+    const pos = (POS_WORDS.find(([re]) => re.test(t0.replace(/\bdefen[cs]e\b/g, ""))) || [])[1] || null;
+    const w = period(ctx, t0);
+    const unk = unknownWords(ctx, rest, found);
+    const warn = unk.length ? `<p class="warn">I don't know “${unk.map(esc).join("”, “")}”, so I left it out.</p>` : "";
+    const done = (kind, html) => ({ kind, html: warn + html });
+    if (found.length && (isStat)) return done("player_stats", playerStats(ctx, found, stat, w));
+    if (found.length) return null;
+    if (teams.length && !pos) {
+      if (!stat && side) stat = side[1] === "attack" ? "xg" : "xga";
+      if (!stat || TEAM_STATS[stat]) return done("team_stats", teamStats(ctx, teams.slice(0, 4), stat, w));
+      return done("player_rank", playerRanking(ctx, t0, tl, stat, w, null, teams[0]));
+    }
+    if (teams.length && !stat && !past) return null;
+    if (unk.length && !extreme) return null;
+    if (side && extreme && !pos && (!stat || TEAM_STATS[stat])) {
+      const s = stat || (side[1] === "attack" ? "xg" : "xga");
+      const bad = /\b(worst|weakest|leakiest|bottom)\b/.test(t0);
+      return done("team_rank", teamRanking(ctx, s, w, TEAM_STATS[s].low ? !bad : bad));
+    }
+    if (!stat && past && (pos || extreme)) stat = "pts";
+    if (!stat) return null;
+    const teamWords = /\b(teams?|clubs?|sides?|defen[cs]es?|attacks?)\b/.test(t0);
+    if (TEAM_STATS[stat] && !pos && (teamWords || stat === "xga" || stat === "ga")) {
+      const few = /\b(fewest|lowest|least)\b/.test(t0), many = /\b(most|highest)\b/.test(t0), bad = /\b(worst|weakest|leakiest|bottom)\b/.test(t0);
+      const low = !!TEAM_STATS[stat].low;
+      return done("team_rank", teamRanking(ctx, stat, w, few ? true : many ? false : bad ? !low : low));
+    }
+    return done("player_rank", playerRanking(ctx, t0, tl, stat, w, pos, teams[0] || null));
+  }
+
   function help(ctx, sorry) {
     const ex = suggestions(ctx).map((s) => `<li>${esc(s)}</li>`).join("");
     const top = ctx.P.players.filter((p) => p.pos !== "GKP").sort((a, b) => b.owned_pct - a.owned_pct).map((p) => p.name);
@@ -400,6 +688,8 @@
   function answer(ctx, raw) {
     const t = " " + norm(String(raw).replace(/→|->|=>|>/g, " to ").replace(/£/g, " £")) + " ";
     const tl = " " + String(raw).toLowerCase().replace(/£/g, " £") + " ";
+    const st = statAnswer(ctx, raw);
+    if (st) return st;
     if (!ctx.me.ok) return { kind: "error", html: `<p>The model couldn't build a plan for this team this time, so the bot is off until the next update.</p>` };
     if (/^\s*(help|\?|hi|hello|hey|what can you do)\s*$/.test(t)) return { kind: "help", html: help(ctx) };
     if (/\b(rate|rating|rated)\b/.test(t) && !/\bcapt/.test(t)) return { kind: "rating", html: rating(ctx) };
@@ -446,6 +736,11 @@
       if (outf) s.push(`Replace ${outf.name}`);
     }
     s.push("Best mid under 7", "When should I use my chips?", "My team");
+    if (ctx.S && ctx.S.last_gw) {
+      const fx = xi[0] && ctx.P.fixtures[xi[0].team], opp = fx && (fx[String(ctx.gws[0])] || [])[0];
+      if (opp) s.push(`${ctx.S.names[opp.opp]} xGA last 6`);
+      s.push("Most xG last 6", "Best defence last 6");
+    }
     return s;
   }
 
@@ -474,11 +769,11 @@
     };
     form.addEventListener("submit", (e) => { e.preventDefault(); ask(input.value); input.value = ""; });
     const v = encodeURIComponent(opts.v || "");
-    Promise.all([fetch(`data/players.json?v=${v}`), fetch(`data/${opts.slug}.json?v=${v}`)])
-      .then((rs) => Promise.all(rs.map((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })))
-      .then(([P, me]) => {
-        ctx = makeCtx(P, me);
-        say("bot", `<p>Hi ${esc(me.name)}. Ask me about your team, a player, a transfer, the captain or your chips. Numbers are from the update at the top of this page.</p>`);
+    const get = (f) => fetch(`data/${f}.json?v=${v}`).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); });
+    Promise.all([get("players"), get(opts.slug), get("stats").catch(() => null)]) // no stats: everything else still works
+      .then(([P, me, S]) => {
+        ctx = makeCtx(P, me, S);
+        say("bot", `<p>Hi ${esc(me.name)}. Ask me about your team, a player, a transfer, the captain, your chips or season stats. Numbers are from the update at the top of this page.</p>`);
         for (const q of suggestions(ctx)) {
           const b = document.createElement("button");
           b.type = "button"; b.textContent = q;
